@@ -1,0 +1,66 @@
+name: Daily news alerts
+
+# When to run this workflow.
+on:
+  schedule:
+    # IMPORTANT: GitHub Actions cron is ALWAYS in UTC and does NOT follow
+    # daylight saving time. Berlin is UTC+2 in summer (CEST) and UTC+1 in
+    # winter (CET), so:
+    #   06:00 UTC = 08:00 Berlin in summer  (correct right now)
+    #             = 07:00 Berlin in winter
+    # If you want 08:00 in winter too, change this to "0 7 * * *" when the
+    # clocks go back in late October. (Ask me for a DST-proof version if the
+    # one-hour winter drift bothers you.)
+    - cron: "0 6 * * *"
+
+  # A manual "Run workflow" button in the Actions tab. The mode input lets you
+  # seed the database on first setup (mark the backlog as seen, send nothing).
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "run = send alerts | seed = mark backlog seen, no alerts"
+        default: "run"
+        type: choice
+        options:
+          - run
+          - seed
+
+jobs:
+  alerts:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Persist the dedup database between runs. Runners are wiped each time, so
+      # without this every run would start empty and re-send the whole backlog.
+      # A unique key per run + a restore-keys prefix means each run restores the
+      # most recent saved database and writes a fresh one at the end (a cache
+      # entry can never be overwritten under the same key, hence the run_id).
+      - name: Restore dedup database
+        uses: actions/cache@v4
+        with:
+          path: data
+          key: geekspic-db-${{ github.run_id }}
+          restore-keys: |
+            geekspic-db-
+
+      - name: Install the project and its dependencies
+        run: pip install -e .
+
+      - name: Run the pipeline
+        # Secrets are injected as environment variables; config.py reads them.
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ "${{ github.event.inputs.mode }}" = "seed" ]; then
+            python scripts/run_once.py --seed
+          else
+            python scripts/run_once.py
+          fi
